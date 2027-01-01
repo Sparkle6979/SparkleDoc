@@ -96,5 +96,133 @@
       <path d="M1 15h76M26 15a13 13 0 0 1 26 0M28 19h22M34 23h10"/>
     </svg>
   </main>
+  <script>
+(() => {
+  'use strict';
+  if (location.origin !== 'https://slspk.ltd' || location.pathname !== '/share/2026/' || window.top !== window.self) return;
+
+  function init() {
+    const last = document.querySelector('article > p:last-of-type');
+    if (!last || typeof window.fetch !== 'function') return;
+    const LAST = 'share/2026:lastActive';
+    const GAP = 30 * 60 * 1000;
+    const TTL = 30 * 24 * 60 * 60 * 1000;
+    const reserved = navigator.globalPrivacyControl === true ||
+      [navigator.doNotTrack, navigator.msDoNotTrack, window.doNotTrack]
+        .some(value => value === '1' || value === 'yes');
+
+    function get(key) {
+      try { return localStorage.getItem(key); } catch (_) { return null; }
+    }
+    function set(key, value) {
+      try {
+        if (value === null) localStorage.removeItem(key);
+        else localStorage.setItem(key, String(value));
+      } catch (_) {}
+    }
+    // The previous visit time stays on this browser. Delete expired values on access.
+    function previous(now) {
+      const value = get(LAST);
+      if (value === null) return 0;
+      const stamp = Number(value);
+      if (stamp > 0 && stamp <= now && now - stamp <= TTL) return stamp;
+      set(LAST, null);
+      return 0;
+    }
+
+    if (reserved) return;
+    let visible = document.visibilityState === 'visible';
+    let timer = null, stamp = 0, deadline = 0;
+    let activeMs = 0, endSince = null;
+    let started = false, reached = false, reportedEnd = false;
+
+    function stop() {
+      clearInterval(timer);
+      timer = null;
+      endSince = null;
+    }
+    previous(Date.now());
+
+    function flush(force) {
+      if (!started && activeMs < 5000) return;
+      const start = started ? 0 : 1;
+      const end = reached && !reportedEnd ? 1 : 0;
+      const seconds = Math.min(120, Math.floor(activeMs / 1000));
+      if (!start && !end && seconds < (force ? 1 : 30)) return;
+      const now = Date.now();
+      const prev = start && previous(now);
+      const again = prev && now - prev >= GAP ? 1 : 0;
+      set(LAST, now);
+      activeMs -= seconds * 1000;
+      started = true;
+      if (end) reportedEnd = true;
+      // No retries or persistent queue. Never delay navigation for analytics.
+      try {
+        fetch('/share/2026/metrics', {
+          method: 'POST', mode: 'cors', credentials: 'omit', redirect: 'error',
+          referrerPolicy: 'no-referrer', keepalive: true,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ start, again, end, seconds })
+        }).catch(() => {});
+      } catch (_) {}
+    }
+
+    function observeEnd(now) {
+      if (reached) return;
+      const rect = last.getBoundingClientRect();
+      const height = window.innerHeight;
+      if (rect.height <= 0 || rect.bottom > height ||
+          rect.bottom - Math.max(0, rect.top) < Math.min(height, rect.height) / 2) {
+        endSince = null;
+      } else if (endSince === null) {
+        endSince = now;
+      } else if (now - endSince >= 2000) {
+        reached = true;
+      }
+    }
+    function tick(now, leaving = false) {
+      if (timer === null) return;
+      const until = Math.min(now, deadline);
+      activeMs += Math.max(0, until - stamp);
+      stamp = until;
+      observeEnd(until);
+      const done = leaving || now >= deadline;
+      flush(done);
+      if (done) stop();
+    }
+    function interact(event) {
+      if (!visible || !event.isTrusted || document.visibilityState !== 'visible') return;
+      if (event.type === 'keydown' && event.repeat) return;
+      const now = performance.now();
+      if (timer !== null && now >= deadline) tick(now);
+      deadline = now + 60000;
+      if (timer === null) {
+        stamp = now;
+        observeEnd(now);
+        timer = setInterval(() => tick(performance.now(), document.visibilityState !== 'visible'), 500);
+      }
+    }
+    function pause() {
+      visible = false;
+      tick(performance.now(), true);
+    }
+    function resume() {
+      visible = document.visibilityState === 'visible';
+    }
+    window.addEventListener('pagehide', pause);
+    window.addEventListener('pageshow', resume);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') resume();
+      else pause();
+    });
+    for (const name of ['wheel', 'touchstart', 'touchmove', 'pointerdown', 'keydown', 'scroll']) {
+      window.addEventListener(name, interact, { passive: true });
+    }
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init, { once: true });
+  else init();
+})();
+  </script>
 </body>
 </html>
